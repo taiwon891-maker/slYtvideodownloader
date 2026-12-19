@@ -15,7 +15,7 @@
 
     {{ settings.adsterra_head_script | safe if settings else '' }}
 </head>
-<body class="bg-white text-gray-900 pb-20">
+<body class="bg-white text-gray-900 pb-24">
 
 <!-- Header -->
 <header class="flex items-center justify-between px-4 h-14 sticky top-0 bg-white z-50 border-b border-gray-100">
@@ -45,6 +45,7 @@
 
     <section id="home-sec">
         <div id="video-feed" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+        <div id="home-status" class="text-center text-xs text-gray-400 py-4 hidden"></div>
     </section>
 
     <section id="playing-sec" class="hidden">
@@ -54,10 +55,10 @@
                 <div id="player" class="w-full h-full"></div>
 
                 <!-- Custom Native Video Player (Bypass Mode) -->
-                <video id="nativePlayer" class="w-full h-full hidden" controls autoplay></video>
+                <video id="nativePlayer" class="w-full h-full hidden" controls autoplay playsinline></video>
 
                 <!-- Loading Spinner -->
-                <div id="streamLoader" class="absolute hidden flex flex-col items-center text-white text-xs gap-2">
+                <div id="streamLoader" class="absolute hidden flex-col items-center text-white text-xs gap-2">
                     <i class="fa-solid fa-circle-notch fa-spin text-2xl text-red-600"></i>
                     <span>Bypassing Restriction & Loading Stream...</span>
                 </div>
@@ -68,11 +69,16 @@
                 <p id="playChannel" class="text-xs text-gray-500 mt-1"></p>
 
                 <!-- Mode Switcher Notice -->
-                <div class="mt-2 bg-amber-50 p-2 rounded border border-amber-200 flex items-center justify-between">
+                <div class="mt-2 bg-amber-50 p-2 rounded border border-amber-200 flex items-center justify-between gap-2">
                     <span class="text-[11px] text-amber-800 font-medium"><i class="fa-solid fa-triangle-exclamation me-1"></i> ভিডিও প্লে না হলে প্লেয়ার মোড পরিবর্তন করুন:</span>
-                    <button onclick="switchProxyStream()" class="bg-amber-600 text-white text-xs px-2.5 py-1 rounded font-bold shrink-0">
-                        Switch
-                    </button>
+                    <div class="flex gap-1.5 shrink-0">
+                        <button onclick="switchProxyStream()" class="bg-amber-600 text-white text-xs px-2.5 py-1 rounded font-bold">
+                            Switch
+                        </button>
+                        <button onclick="openYouTubeFallback()" class="bg-gray-700 text-white text-xs px-2 py-1 rounded font-bold">
+                            YT
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Adsterra Banner Ad Injection -->
@@ -85,6 +91,7 @@
                     <button onclick="downloadClient('720')" class="bg-blue-600 text-white px-3 py-1 rounded-full text-xs font-medium"><i class="fa-solid fa-download me-1"></i> 720p</button>
                     <button onclick="downloadClient('mp3')" class="bg-gray-800 text-white px-3 py-1 rounded-full text-xs font-medium"><i class="fa-solid fa-music me-1"></i> MP3</button>
                 </div>
+                <p id="dlStatus" class="text-[11px] text-gray-500 mt-2 hidden"></p>
             </div>
         </div>
 
@@ -100,8 +107,13 @@
 
 </main>
 
+<!-- Scroll Up Floating Button -->
+<button id="scrollTopBtn" onclick="scrollToTop()" class="fixed bottom-16 right-4 bg-red-600 text-white w-10 h-10 rounded-full shadow-lg hidden items-center justify-center z-50" aria-label="Scroll to top">
+    <i class="fa-solid fa-arrow-up text-sm"></i>
+</button>
+
 <footer class="fixed bottom-0 left-0 right-0 bg-white border-t flex justify-around py-2 z-50">
-    <button onclick="showSection('home')" id="nav-home" class="flex flex-col items-center text-red-600">
+    <button onclick="handleHomeNav()" id="nav-home" class="flex flex-col items-center text-red-600">
         <i class="fa-solid fa-house text-lg"></i>
         <span class="text-[10px] mt-0.5">Home</span>
     </button>
@@ -114,12 +126,30 @@
 <script src="https://www.youtube.com/iframe_api"></script>
 
 <script>
-    let nextPageToken = "";
-    let currentQuery = "Bangla new songs";
+    const FALLBACK_QUERIES = [
+        "Bangla new songs",
+        "Bangla natok",
+        "Bangla music video",
+        "Trending music Bangladesh",
+        "Acoustic Bangla songs"
+    ];
+
+    let homePageToken = "";
+    let relatedPageToken = "";
+    let fallbackIndex = 0;
+    let currentQuery = FALLBACK_QUERIES[0];
+    let relatedQuery = "";
     let currentVideoId = "";
+    let currentTitle = "";
     let isLoading = false;
     let activeTab = "home";
     let ytPlayer = null;
+    let ytReady = false;
+    let pendingVideoId = "";
+    let lastScrollY = 0;
+    const videoCache = new Map();
+    const seenHomeIds = new Set();
+    const seenRelatedIds = new Set();
 
     function onYouTubeIframeAPIReady() {
         ytPlayer = new YT.Player('player', {
@@ -133,14 +163,20 @@
                 'origin': window.location.origin
             },
             events: {
+                'onReady': () => {
+                    ytReady = true;
+                    if (pendingVideoId) {
+                        ytPlayer.loadVideoById(pendingVideoId);
+                        pendingVideoId = "";
+                    }
+                },
                 'onError': onPlayerError
             }
         });
     }
 
-    // ইউটিউব এম্বেড ব্লক এরর (101 বা 150) দিলে অটোমেটিক প্রক্সি প্লেয়ারে সুইচ করবে
     function onPlayerError(event) {
-        if (event.data === 101 || event.data === 150 || event.data === 2) {
+        if (event.data === 101 || event.data === 150 || event.data === 153 || event.data === 2) {
             switchProxyStream();
         }
     }
@@ -156,7 +192,7 @@
         loader.classList.remove('hidden');
 
         try {
-            const res = await fetch(`/get_proxy_stream?id=${currentVideoId}`);
+            const res = await fetch(`/get_proxy_stream?id=${encodeURIComponent(currentVideoId)}`);
             const data = await res.json();
 
             loader.classList.add('hidden');
@@ -164,14 +200,32 @@
             if (data.status === 'success' && data.stream_url) {
                 nativeVideo.src = data.stream_url;
                 nativeVideo.classList.remove('hidden');
-                nativeVideo.play();
+                nativeVideo.play().catch(() => {});
             } else {
-                alert("ভিডিও স্ট্রিম এক্সট্র্যাক্ট করা সম্ভব হয়নি। ডাউনলোড বাটনে ক্লিক করে ডাউনলোড করে নিন।");
+                ytContainer.classList.remove('hidden');
+                alert("স্ট্রিম পাওয়া যায়নি। YT বাটনে চাপুন অথবা Download বাটন ব্যবহার করুন।");
             }
         } catch (e) {
             loader.classList.add('hidden');
-            alert("Error loading proxy stream.");
+            ytContainer.classList.remove('hidden');
+            alert("Proxy stream error.");
         }
+    }
+
+    function openYouTubeFallback() {
+        if (!currentVideoId) return;
+        window.open(`https://www.youtube.com/watch?v=${encodeURIComponent(currentVideoId)}`, '_blank');
+    }
+
+    function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text || '';
+        return div.innerHTML;
+    }
+
+    function safeFilename(name, ext) {
+        const clean = (name || 'media').replace(/[\\/*?:"<>|]+/g, '_').trim().slice(0, 80) || 'media';
+        return `${clean}.${ext}`;
     }
 
     async function loadVideos(q, append = false, targetFeedId = 'video-feed') {
@@ -179,44 +233,88 @@
         isLoading = true;
         document.getElementById('loader').classList.remove('hidden');
 
+        const isRelated = targetFeedId === 'related-feed';
+        const seenSet = isRelated ? seenRelatedIds : seenHomeIds;
+        let tokenToUse = append ? (isRelated ? relatedPageToken : homePageToken) : "";
+
+        if (!append) {
+            seenSet.clear();
+            if (!isRelated) fallbackIndex = 0;
+        }
+
         try {
-            const res = await fetch(`/search?q=${encodeURIComponent(q)}&pageToken=${nextPageToken}`);
+            let queryToRun = q;
+            if (append && !tokenToUse && !isRelated) {
+                fallbackIndex = (fallbackIndex + 1) % FALLBACK_QUERIES.length;
+                queryToRun = FALLBACK_QUERIES[fallbackIndex];
+            }
+
+            const res = await fetch(`/search?q=${encodeURIComponent(queryToRun)}&pageToken=${encodeURIComponent(tokenToUse)}`);
             const data = await res.json();
             const feed = document.getElementById(targetFeedId);
+            const homeStatus = document.getElementById('home-status');
 
             if (!append) feed.innerHTML = "";
 
-            if (data.videos && data.videos.length > 0) {
+            if (data.error) {
+                if (!append && !isRelated) {
+                    homeStatus.classList.remove('hidden');
+                    homeStatus.innerText = `Error: ${data.error}`;
+                }
+            } else if (data.videos && data.videos.length > 0) {
+                homeStatus.classList.add('hidden');
+                let addedCount = 0;
+
                 data.videos.forEach(v => {
-                    const cleanTitle = v.title.replace(/'/g, "");
-                    if (targetFeedId === 'related-feed') {
+                    if (!v.videoId || seenSet.has(v.videoId)) return;
+                    seenSet.add(v.videoId);
+                    videoCache.set(v.videoId, v);
+                    addedCount++;
+
+                    const safeTitle = escapeHtml(v.title);
+                    const safeChannel = escapeHtml(v.channel || 'YouTube Channel');
+                    const initial = escapeHtml((v.channel && v.channel[0]) ? v.channel[0] : 'Y');
+
+                    if (isRelated) {
                         feed.innerHTML += `
-                            <div class="flex gap-2 cursor-pointer bg-gray-50 p-2 rounded-lg" onclick="playThis('${v.videoId}', '${cleanTitle}', '${v.channel}')">
-                                <img src="${v.thumbnail}" class="w-32 aspect-video object-cover rounded-md flex-shrink-0">
+                            <div class="flex gap-2 cursor-pointer bg-gray-50 p-2 rounded-lg" onclick="playFromCache('${v.videoId}')">
+                                <img src="${v.thumbnail}" class="w-32 aspect-video object-cover rounded-md flex-shrink-0" loading="lazy">
                                 <div class="overflow-hidden">
-                                    <h3 class="font-semibold text-xs line-clamp-2 text-gray-800">${v.title}</h3>
-                                    <p class="text-[10px] text-gray-500 mt-1">${v.channel}</p>
+                                    <h3 class="font-semibold text-xs line-clamp-2 text-gray-800">${safeTitle}</h3>
+                                    <p class="text-[10px] text-gray-500 mt-1">${safeChannel}</p>
                                 </div>
                             </div>`;
                     } else {
                         feed.innerHTML += `
-                            <div class="cursor-pointer group" onclick="playThis('${v.videoId}', '${cleanTitle}', '${v.channel}')">
+                            <div class="cursor-pointer group" onclick="playFromCache('${v.videoId}')">
                                 <div class="aspect-video rounded-lg overflow-hidden bg-gray-100">
-                                    <img src="${v.thumbnail}" class="w-full h-full object-cover">
+                                    <img src="${v.thumbnail}" class="w-full h-full object-cover" loading="lazy">
                                 </div>
                                 <div class="flex gap-2 mt-2">
                                     <div class="w-7 h-7 rounded-full bg-red-100 text-red-600 flex-shrink-0 flex items-center justify-center font-bold text-xs">
-                                        ${v.channel ? v.channel[0] : 'Y'}
+                                        ${initial}
                                     </div>
                                     <div class="overflow-hidden">
-                                        <h3 class="font-semibold text-xs line-clamp-2 leading-snug">${v.title}</h3>
-                                        <p class="text-[10px] text-gray-500 mt-0.5">${v.channel}</p>
+                                        <h3 class="font-semibold text-xs line-clamp-2 leading-snug">${safeTitle}</h3>
+                                        <p class="text-[10px] text-gray-500 mt-0.5">${safeChannel}</p>
                                     </div>
                                 </div>
                             </div>`;
                     }
                 });
-                nextPageToken = data.nextPageToken || "";
+
+                if (isRelated) {
+                    relatedPageToken = data.nextPageToken || "";
+                } else {
+                    homePageToken = data.nextPageToken || "";
+                    if (addedCount === 0 && !homePageToken) {
+                        fallbackIndex = (fallbackIndex + 1) % FALLBACK_QUERIES.length;
+                        currentQuery = FALLBACK_QUERIES[fallbackIndex];
+                    }
+                }
+            } else if (!append && !isRelated) {
+                homeStatus.classList.remove('hidden');
+                homeStatus.innerText = "কোনো ভিডিও পাওয়া যায়নি।";
             }
         } catch (e) {
             console.error(e);
@@ -226,28 +324,42 @@
         isLoading = false;
     }
 
+    function playFromCache(videoId) {
+        const v = videoCache.get(videoId);
+        playThis(videoId, v ? v.title : videoId, v ? v.channel : 'YouTube Channel');
+    }
+
     function playThis(videoId, title, channel) {
         currentVideoId = videoId;
+        currentTitle = title || videoId;
         showSection('playing');
 
-        document.getElementById('playTitle').innerText = title;
+        document.getElementById('playTitle').innerText = currentTitle;
         document.getElementById('playChannel').innerText = channel || 'YouTube Channel';
+
+        const dlStatus = document.getElementById('dlStatus');
+        dlStatus.classList.add('hidden');
+        dlStatus.innerText = '';
 
         const ytContainer = document.getElementById('player');
         const nativeVideo = document.getElementById('nativePlayer');
-        
+
         nativeVideo.pause();
+        nativeVideo.removeAttribute('src');
         nativeVideo.classList.add('hidden');
         ytContainer.classList.remove('hidden');
 
-        if (ytPlayer && typeof ytPlayer.loadVideoById === 'function') {
+        if (ytPlayer && ytReady && typeof ytPlayer.loadVideoById === 'function') {
             ytPlayer.loadVideoById(videoId);
+        } else {
+            pendingVideoId = videoId;
         }
 
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        scrollToTop();
 
-        nextPageToken = "";
-        loadVideos(title, false, 'related-feed');
+        relatedQuery = currentTitle;
+        relatedPageToken = "";
+        loadVideos(relatedQuery, false, 'related-feed');
     }
 
     function showSection(name) {
@@ -266,12 +378,22 @@
         }
     }
 
+    function handleHomeNav() {
+        if (activeTab === 'home') {
+            scrollToTop();
+        } else {
+            showSection('home');
+            scrollToTop();
+        }
+    }
+
     function filterCategory(cat, btn) {
         document.querySelectorAll('.tag-btn').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
         currentQuery = cat === 'All' ? 'Bangla new songs' : cat;
-        nextPageToken = "";
+        homePageToken = "";
         showSection('home');
+        scrollToTop();
         loadVideos(currentQuery);
     }
 
@@ -279,8 +401,9 @@
         const val = document.getElementById('searchInput').value.trim();
         if (val) {
             currentQuery = val;
-            nextPageToken = "";
+            homePageToken = "";
             showSection('home');
+            scrollToTop();
             loadVideos(val);
         }
     }
@@ -290,40 +413,52 @@
         document.getElementById('nav-shorts').className = "flex flex-col items-center text-red-600";
         document.getElementById('nav-home').className = "flex flex-col items-center text-gray-600";
         currentQuery = "YouTube Shorts Bangla";
-        nextPageToken = "";
+        homePageToken = "";
+        scrollToTop();
         loadVideos(currentQuery);
     }
 
     function downloadClient(format) {
         if (!currentVideoId) return alert("ভিডিও পাওয়া যায়নি!");
-        const videoUrl = `https://www.youtube.com/watch?v=${currentVideoId}`;
-        const downloadGateway = `https://loader.to/api/card/?url=${encodeURIComponent(videoUrl)}&f=${format}`;
-        window.open(downloadGateway, '_blank');
+
+        const fmt = format === 'mp3' ? 'mp3' : 'mp4';
+        const quality = format === '1080' ? '1080' : (format === '720' ? '720' : 'audio');
+        const downloadUrl = `${window.location.origin}/download?id=${encodeURIComponent(currentVideoId)}&format=${fmt}&quality=${quality}`;
+        const filename = safeFilename(currentTitle, fmt);
+
+        const dlStatus = document.getElementById('dlStatus');
+        dlStatus.classList.remove('hidden');
+        dlStatus.innerText = `ডাউনলোড শুরু হচ্ছে (${fmt.toUpperCase()})...`;
+
+        if (window.AndroidDownload && typeof window.AndroidDownload.startDownload === 'function') {
+            window.AndroidDownload.startDownload(downloadUrl, filename);
+            return;
+        }
+
+        window.location.href = downloadUrl;
     }
 
     function resetFeed() {
-        if (ytPlayer && typeof ytPlayer.stopVideo === 'function') ytPlayer.stopVideo();
-        document.getElementById('nativePlayer').pause();
-        currentQuery = "Bangla new songs";
-        nextPageToken = "";
+        if (ytPlayer && ytReady && typeof ytPlayer.stopVideo === 'function') ytPlayer.stopVideo();
+        const nativeVideo = document.getElementById('nativePlayer');
+        nativeVideo.pause();
+        nativeVideo.removeAttribute('src');
+        currentQuery = FALLBACK_QUERIES[0];
+        homePageToken = "";
         showSection('home');
+        scrollToTop();
         loadVideos(currentQuery);
     }
 
-    window.onscroll = () => {
-        if ((window.innerHeight + window.scrollY) >= document.body.offsetHeight - 500) {
-            if (nextPageToken && !isLoading) {
-                if (activeTab === 'home') {
-                    loadVideos(currentQuery, true, 'video-feed');
-                } else if (activeTab === 'playing') {
-                    loadVideos(currentQuery, true, 'related-feed');
-                }
-            }
-        }
-    };
+    function scrollToTop() {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
 
-    window.onload = () => loadVideos(currentQuery);
-</script>
-</body>
-                </html>
-    
+    window.onscroll = () => {
+        const y = window.scrollY;
+        const topBtn = document.getElementById('scrollTopBtn');
+
+        if (y > 400 && y < lastScrollY) {
+            topBtn.classList.remove('hidden');
+            topBtn.classList.add('flex');
+        } else if (y <= 250
