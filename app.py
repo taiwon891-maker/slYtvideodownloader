@@ -9,7 +9,8 @@ import yt_dlp
 app = Flask(__name__)
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-CONFIG = os.getenv("CONFIG_FILE", os.path.join(APP_DIR, "config.json"))
+CONFIG = os.getenv("CONFIG_FILE", os.path.join("/tmp", "pvd_config.json"))
+COOKIES_FILE = os.getenv("YTDLP_COOKIES_FILE", "/etc/secrets/cookies.txt").strip()
 tasks = {}
 lock = threading.Lock()
 
@@ -18,7 +19,6 @@ def resolve_base_folder():
     env_base = (os.getenv("BASE_DOWNLOAD_DIR") or "").strip()
     if env_base and not env_base.startswith("/sdcard"):
         return env_base
-    # Render/Linux-এ /tmp নিরাপদ; লোকাল Termux-এ চাইলে BASE_DOWNLOAD_DIR সেট করুন
     return os.path.join("/tmp", "pvd_downloads")
 
 
@@ -51,6 +51,12 @@ def load_folder():
 DOWNLOAD_FOLDER = load_folder()
 
 
+def get_cookiefile_if_valid():
+    if COOKIES_FILE and os.path.isfile(COOKIES_FILE) and os.path.getsize(COOKIES_FILE) > 0:
+        return COOKIES_FILE
+    return None
+
+
 @app.route("/")
 def index():
     return render_template("index.html")
@@ -75,6 +81,10 @@ def search():
         target = f"ytsearch{page * 10}:" + query
 
     opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist"}
+    cookiefile = get_cookiefile_if_valid()
+    if cookiefile:
+        opts["cookiefile"] = cookiefile
+
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(target, download=False)
@@ -126,7 +136,7 @@ def progress_hook(task_id):
 def download_worker(task_id, url, quality, folder):
     try:
         os.makedirs(folder, exist_ok=True)
-        common = {
+        opts = {
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
@@ -134,8 +144,12 @@ def download_worker(task_id, url, quality, folder):
             "outtmpl": os.path.join(folder, "%(title).150B.%(ext)s"),
             "windowsfilenames": True,
         }
+        cookiefile = get_cookiefile_if_valid()
+        if cookiefile:
+            opts["cookiefile"] = cookiefile
+
         if quality == "mp3":
-            common.update({
+            opts.update({
                 "format": "bestaudio/best",
                 "postprocessors": [{
                     "key": "FFmpegExtractAudio",
@@ -145,11 +159,12 @@ def download_worker(task_id, url, quality, folder):
             })
         else:
             h = int(quality)
-            common.update({
+            opts.update({
                 "format": f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best",
                 "merge_output_format": "mp4",
             })
-        with yt_dlp.YoutubeDL(common) as ydl:
+
+        with yt_dlp.YoutubeDL(opts) as ydl:
             ydl.download([url])
         with lock:
             tasks[task_id].update(status="completed", percent=100, speed_text="ডাউনলোড সম্পন্ন")
@@ -290,4 +305,3 @@ def delete_file():
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")), debug=False, threaded=True)
-    
