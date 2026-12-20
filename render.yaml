@@ -1,17 +1,14 @@
 services:
   - type: web
-    name: yt-player-downloader
+    name: slytvideodownloader
     runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 2 --timeout 180 app:app
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --timeout 180 --threads 4 app:app
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
-      - key: SECRET_KEY
-        generateValue: true
-      - key: YOUTUBE_API_KEY
-        sync: false
-      - key: ADMIN_USER
-        value: admin
-      - key: ADMIN_PASS
-        sync: false
+      - key: BASE_DOWNLOAD_DIR
+        value: /tmp/pvd_downloads
+      - key: YTDLP_COOKIES_FILE
+        value: /etc/secrets/cookies.txt
+        
